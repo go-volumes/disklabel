@@ -74,11 +74,19 @@ absolute to the disk. NetBSD offsets are absolute. On x86 the NetBSD kernel
 replaces `c` in memory with the MBR partition whatever the label says, so
 `disklabel(8)` can show a `c` that differs from the one read from the disk.
 
+A wrong variant is refused only where the label shows it: an OpenBSD label by
+its version field, a FreeBSD label with relative offsets named `NetBSDRawC` by a
+partition lying across the start of the area. Other mistakes can go unseen, so
+take the variant from the MBR type or from knowledge of the disk.
+
 NetBSD's kernel looks for a label in the first three sectors of each 0xA9
 partition and of the disk. `PlanGrowVariant` reads the same places (pass the
-start of any further 0xA9 partition as `others`), refuses labels that disagree,
-and rewrites each copy. After an interrupted `Apply`, planning again finishes
-the job.
+start of every further 0xA9 partition as `others`, including those inside
+extended partitions: an omitted one keeps its old label, unnoticed), refuses
+labels that disagree, and rewrites each copy, one sector per write. After an
+interrupted `Apply`, planning again finishes the job. That relies on a sector
+being written whole or not at all; a copy lying across two sectors whose growth
+would change both is refused (`ErrNotAtomic`).
 
 **On a running system, do not use this to write.** FreeBSD's GEOM refuses raw
 writes to a mounted disk: call `gpart recover`, `gpart resize` and
@@ -119,7 +127,11 @@ that is not FFS, and anything beyond 32 bits (about 2 TiB).
 Every refusal is a typed error wrapping `ErrDisklabel`: `ErrNoLabel`,
 `ErrByteOrder`, `ErrMalformed`, `ErrSectorSize`, `ErrOverlap`, `ErrBounds`,
 `ErrBeyondDisk`, `ErrNoPartition`, `ErrNotFFS`, `ErrShrink`, `ErrExtracted`,
-`ErrUnplanned`.
+`ErrUnplanned`, and for FreeBSD and NetBSD labels `ErrVariant`,
+`ErrOutsideSlice`, `ErrDisagree`, `ErrTooBig`, `ErrNotAtomic`.
+
+`Read` accepts a label extracted from a larger one (`D_EXTRACT`), which may not
+list every partition; only `PlanGrow` refuses it.
 
 ## Tests
 

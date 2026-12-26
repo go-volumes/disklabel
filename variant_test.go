@@ -218,25 +218,22 @@ func TestGrowNetBSD(t *testing.T) {
 }
 
 // copies is a NetBSD disk with a label everywhere the kernel may look: in the
-// area, at the start of the disk, in a second NetBSD area, at odd offsets,
-// across two sectors, and two sharing a sector.
+// area, at the start of the disk, in a second NetBSD area, at odd offsets, two
+// sharing a sector, and two across two sectors of which growth changes only one.
 func copies() (*image, []int) {
 	at := []int{
 		labelByte,
 		64,             // start of the disk
-		SectorSize + 4, // start of the disk, across two sectors
+		SectorSize + 4, // start of the disk, second sector
 		100*SectorSize + 16,
-		100*SectorSize + 424,
-		// In the second sector of the write before it, which starts earlier.
-		100*SectorSize + 728,
+		// Shares its first sector; what crosses into the next does not change.
+		100*SectorSize + 300,
+		// Everything that changes is in the second sector.
+		101*SectorSize + 472,
 	}
 	var data []byte
 	for _, off := range at {
 		data = put(data, off, netbsd().bytes())
-	}
-	// Sectors 100 to 102 are scanned too.
-	for _, gap := range [][2]int{{100 * SectorSize, 100*SectorSize + 16}, {100*SectorSize + 1004, 103 * SectorSize}} {
-		clear(data[gap[0]:gap[1]])
 	}
 	return &image{data: data}, at
 }
@@ -255,6 +252,68 @@ func TestGrowNetBSDCopies(t *testing.T) {
 	}
 }
 
+// A copy whose growth changes two sectors could be torn between two writes,
+// with a checksum that is wrong from then on: refused before anything is
+// written.
+func TestNetBSDNotAtomic(t *testing.T) {
+	// The boundary falls after the disk size, before the checksum.
+	for _, off := range []int{SectorSize + 400, 100*SectorSize + 424} {
+		m := &image{data: put(nil, off, netbsd().bytes())}
+		if _, err := ReadVariant(m, NetBSD, sliceArea(), 100); err != nil {
+			t.Fatal(off, err)
+		}
+		g, err := PlanGrowVariant(m, NetBSD, sliceArea(), 100)
+		if !errors.Is(err, ErrNotAtomic) || !errors.Is(err, ErrDisklabel) || g.Changed() || m.writes != 0 {
+			t.Fatal(off, err)
+		}
+	}
+}
+
+func TestVariantApplyUnplanned(t *testing.T) {
+	m := labelledDisk(netbsd())
+	before := bytes.Clone(m.data)
+	for _, g := range []BSDGrowth{{}, {OldSize: 10, NewSize: 20}} {
+		if err := g.Apply(m); !errors.Is(err, ErrUnplanned) || !errors.Is(err, ErrDisklabel) {
+			t.Fatal(err)
+		}
+	}
+	if m.writes != 0 || !bytes.Equal(before, m.data) {
+		t.Fatal("wrote")
+	}
+}
+
+func TestVariantOpenBSDLabel(t *testing.T) {
+	for v, d := range map[Variant]bsd{FreeBSD: freebsd(0), NetBSD: netbsd(), NetBSDRawC: netbsd()} {
+		b := d.bytes()
+		binary.LittleEndian.PutUint16(b[offVersion:], version)
+		m := &image{data: put(nil, labelByte, sign(b))}
+		if _, err := ReadVariant(m, v, sliceArea()); !errors.Is(err, ErrVariant) {
+			t.Error(v, err)
+		}
+		if _, err := PlanGrowVariant(m, v, sliceArea()); !errors.Is(err, ErrVariant) {
+			t.Error(v, err)
+		}
+	}
+}
+
+// Relative offsets named NetBSD would be taken from the start of the disk.
+func TestVariantRelativeAsNetBSD(t *testing.T) {
+	m := labelledDisk(freebsd(0))
+	if _, err := ReadVariant(m, NetBSDRawC, sliceArea()); !errors.Is(err, ErrVariant) {
+		t.Fatal(err)
+	}
+	if _, err := PlanGrowVariant(m, NetBSDRawC, sliceArea()); !errors.Is(err, ErrVariant) {
+		t.Fatal(err)
+	}
+	// An unused type is no filesystem: such a slot may cover anything.
+	d := netbsd()
+	d.parts[4] = Partition{Size: diskOld}
+	d.parts[0] = Partition{Offset: sliceStart, Size: sliceOld, FSType: FSBSDFFS}
+	if _, err := ReadVariant(labelledDisk(d), NetBSD, sliceArea()); errors.Is(err, ErrVariant) {
+		t.Fatal(err)
+	}
+}
+
 // A plan applied only in part can be planned and applied again.
 func TestGrowNetBSDResume(t *testing.T) {
 	full, _ := copies()
@@ -265,6 +324,15 @@ func TestGrowNetBSDResume(t *testing.T) {
 	if err := g.Apply(full); err != nil {
 		t.Fatal(err)
 	}
+	// One whole sector per write, two copies sharing one.
+	if len(g.writes) != 5 {
+		t.Fatal(len(g.writes))
+	}
+	for _, w := range g.writes {
+		if len(w.bytes) != SectorSize || w.at%SectorSize != 0 {
+			t.Fatal(w.at, len(w.bytes))
+		}
+	}
 	for done := 1; done < len(g.writes); done++ {
 		m, _ := copies()
 		part := g
@@ -273,7 +341,7 @@ func TestGrowNetBSDResume(t *testing.T) {
 			t.Fatal(err)
 		}
 		m.writes = 0
-		if _, err := ReadVariant(m, NetBSD, sliceArea(), 100); done < 3 && !errors.Is(err, ErrDisagree) {
+		if _, err := ReadVariant(m, NetBSD, sliceArea(), 100); !errors.Is(err, ErrDisagree) {
 			t.Fatal(done, err)
 		}
 		if again := apply(t, m, NetBSD, 100); again.OldSize != sliceOld {
@@ -345,7 +413,7 @@ func TestVariantRefusals(t *testing.T) {
 		if _, err := ReadVariant(m, c.v, sliceArea()); (c.read && !errors.Is(err, c.want)) || (!c.read && err != nil) {
 			t.Errorf("%s: read: %v", name, err)
 		}
-		if err := g.Apply(m); err != nil || !bytes.Equal(before, m.data) {
+		if err := g.Apply(m); !errors.Is(err, ErrUnplanned) || !bytes.Equal(before, m.data) {
 			t.Errorf("%s: wrote", name)
 		}
 	}

@@ -95,7 +95,8 @@ var (
 	// ErrExtracted means a label extracted from a larger one (D_EXTRACT):
 	// partitions it does not list could lie after the last one it does.
 	ErrExtracted = fmt.Errorf("%w: extracted from a larger label", ErrDisklabel)
-	// ErrUnplanned means a [Growth] that [PlanGrow] did not return.
+	// ErrUnplanned means a [Growth] that [PlanGrow] did not return, or a
+	// [BSDGrowth] that [PlanGrowVariant] did not.
 	ErrUnplanned = fmt.Errorf("%w: growth was not planned", ErrDisklabel)
 )
 
@@ -139,6 +140,10 @@ func labelSector(areaStart uint64) uint64 { return areaStart + 1 }
 // Partitions must not overlap one another ('c' apart). They are not required
 // to lie within the bounds: foreign partitions outside the OpenBSD area have
 // entries too.
+//
+// A label marked as extracted from a larger one (D_EXTRACT) is read as any
+// other, although it may not list every partition: [PlanGrow] refuses it, and a
+// caller of Read who relies on the list being complete cannot.
 func Read(r io.ReaderAt, areaStart uint64) (Label, error) {
 	if areaStart >= MaxSectors {
 		return Label{}, fmt.Errorf("%w: area starting at sector %d", ErrBeyondDisk, areaStart)

@@ -66,8 +66,13 @@ const (
 
 // Errors of [ReadVariant] and [PlanGrowVariant], besides those of [Read].
 var (
-	// ErrVariant means a variant these functions do not handle.
-	ErrVariant = fmt.Errorf("%w: unknown variant", ErrDisklabel)
+	// ErrVariant means a variant these functions do not handle, or a label that
+	// is visibly of another one than the caller named.
+	ErrVariant = fmt.Errorf("%w: wrong or unknown variant", ErrDisklabel)
+	// ErrNotAtomic means a copy of the label that lies across two sectors and
+	// whose growth changes both: an interrupted write could leave it with a
+	// wrong checksum, which nothing could repair by planning again.
+	ErrNotAtomic = fmt.Errorf("%w: a label copy would need two sector writes", ErrDisklabel)
 	// ErrOutsideSlice means a partition that does not fit in its MBR partition.
 	ErrOutsideSlice = fmt.Errorf("%w: partition outside its slice", ErrDisklabel)
 	// ErrDisagree means a disk with several NetBSD labels that differ.
@@ -134,6 +139,11 @@ func (v Variant) check(b []byte) ([]byte, error) {
 	}
 	if size := le.Uint32(b[offSecSize:]); size != SectorSize {
 		return nil, fmt.Errorf("%w: %d bytes", ErrSectorSize, size)
+	}
+	// Bytes 112 to 132 are d_spare on FreeBSD and NetBSD, left zero; OpenBSD
+	// keeps its d_version, 1, at 114.
+	if le.Uint16(b[offVersion:]) == version {
+		return nil, fmt.Errorf("%w: an OpenBSD label", ErrVariant)
 	}
 	return b, nil
 }
@@ -252,6 +262,16 @@ func (v Variant) decode(b []byte, start, sectors uint64) (BSDLabel, error) {
 	} else if raw.Offset != 0 || raw.Size == 0 {
 		return BSDLabel{}, fmt.Errorf("%w: raw partition %c is [%d,+%d)",
 			ErrMalformed, Name(v.raw()), raw.Offset, raw.Size)
+	} else {
+		// NetBSD offsets are from the start of the disk, so no filesystem or
+		// swap lies across the start of the MBR partition. One that does is
+		// counted from there: a FreeBSD label with relative offsets.
+		for i, p := range l.Partitions {
+			if v.inner(i) && p.FSType != FSUnused && p.Offset < start && p.End() > start {
+				return BSDLabel{}, fmt.Errorf("%w: partition %c [%d,%d) lies across sector %d, where the area starts",
+					ErrVariant, Name(i), p.Offset, p.End(), start)
+			}
+		}
 	}
 	for i, p := range l.Partitions {
 		for j, q := range l.Partitions[:i] {
@@ -285,12 +305,17 @@ func (v Variant) validate(area Area) error {
 // ReadVariant reads and validates the label of the FreeBSD or NetBSD area.
 // The variant is never guessed from the bytes.
 //
-// For NetBSD, others are the first sectors of the other MBR partitions of
-// type 0xA9. The kernel may read a label in any of them or at the start of the
+// For NetBSD, others are the first sectors of all the other MBR partitions of
+// type 0xA9, those inside extended partitions included: an omitted one cannot
+// be detected, and keeps its old label. The kernel may read a label in any of them or at the start of the
 // disk, at any fourth byte of the first three sectors: all that are found must
 // be identical. FreeBSD ignores others.
 //
 // A wrong checksum is refused, although the FreeBSD kernel does not check it.
+//
+// A wrong variant is refused where the label shows it: an OpenBSD label by its
+// version field, a FreeBSD label with relative offsets named NetBSD by a
+// partition lying across the start of the area. This is not always possible.
 func ReadVariant(r io.ReaderAt, v Variant, area Area, others ...uint64) (BSDLabel, error) {
 	if err := v.validate(area); err != nil {
 		return BSDLabel{}, err
@@ -317,7 +342,8 @@ type BSDGrowth struct {
 	// OldSize and NewSize are its size before and after, in sectors.
 	OldSize, NewSize uint64
 
-	writes []sectorWrite
+	planned bool
+	writes  []sectorWrite
 }
 
 type sectorWrite struct {
@@ -328,12 +354,16 @@ type sectorWrite struct {
 // Changed reports whether [BSDGrowth.Apply] has anything to write.
 func (g BSDGrowth) Changed() bool { return len(g.writes) > 0 }
 
-// Apply writes the sectors that hold a copy of the label, one aligned write
-// each. It writes nothing for a plan that changes nothing, including the zero
-// BSDGrowth. The caller has the duties of [Growth.Apply], with DIOCWDINFO or
+// Apply writes the sectors that hold a copy of the label, one aligned write of
+// [SectorSize] bytes each, one for each copy at most. It writes nothing for a
+// plan that changes nothing. A value that [PlanGrowVariant] did not return (the
+// zero BSDGrowth, one built by hand) is refused with [ErrUnplanned]. The caller has the duties of [Growth.Apply], with DIOCWDINFO or
 // disklabel(8) on NetBSD. A running FreeBSD refuses raw writes to a disk in
 // use: use gpart(8) there.
 func (g BSDGrowth) Apply(w io.WriterAt) error {
+	if !g.planned {
+		return ErrUnplanned
+	}
 	for _, s := range g.writes {
 		if _, err := w.WriteAt(s.bytes, s.at); err != nil {
 			return fmt.Errorf("%w: write label: %w", ErrDisklabel, err)
@@ -351,7 +381,9 @@ func (g BSDGrowth) Apply(w io.WriterAt) error {
 // NetBSD, with the whole disk partition, and on x86 'c' too.
 //
 // Copies of a NetBSD label that differ only in what growing rewrites are
-// accepted, so that a plan applied to some of them can be run again.
+// accepted, so that a plan applied to some of them can be run again. This
+// relies on a sector being written whole or not at all: a copy that would need
+// two sector writes is refused with [ErrNotAtomic].
 func PlanGrowVariant(r io.ReaderAt, v Variant, area Area, others ...uint64) (BSDGrowth, error) {
 	if err := v.validate(area); err != nil {
 		return BSDGrowth{}, err
@@ -379,21 +411,47 @@ func PlanGrowVariant(r io.ReaderAt, v Variant, area Area, others ...uint64) (BSD
 			g = plan
 		}
 	}
+	// Two copies may share a sector: each sector is read and written once.
+	written := map[uint64]int{}
 	for _, c := range stale {
-		first := c.pos / SectorSize
-		last := (c.pos + uint64(len(grown)) - 1) / SectorSize
-		b := make([]byte, (last-first+1)*SectorSize)
-		if err := readSectors(r, first, b); err != nil {
+		sector, err := changedSector(c, grown)
+		if err != nil {
 			return BSDGrowth{}, err
 		}
-		// Two copies may share a sector: start from what is already planned.
-		for _, w := range g.writes {
-			overlay(b, int64(first*SectorSize), w.bytes, w.at)
+		j, ok := written[sector]
+		if !ok {
+			b := make([]byte, SectorSize)
+			if err := readSectors(r, sector, b); err != nil {
+				return BSDGrowth{}, err
+			}
+			j = len(g.writes)
+			written[sector] = j
+			g.writes = append(g.writes, sectorWrite{int64(sector * SectorSize), b})
 		}
-		copy(b[c.pos-first*SectorSize:], grown)
-		g.writes = append(g.writes, sectorWrite{int64(first * SectorSize), b})
+		overlay(g.writes[j].bytes, g.writes[j].at, grown, int64(c.pos))
 	}
+	g.planned = true
 	return g, nil
+}
+
+// changedSector returns the one sector in which grown differs from the copy c,
+// which it does somewhere.
+func changedSector(c labelAt, grown []byte) (uint64, error) {
+	var first, last uint64
+	found := false
+	for i, b := range grown {
+		if b == c.bytes[i] {
+			continue
+		}
+		last = (c.pos + uint64(i)) / SectorSize
+		if !found {
+			first, found = last, true
+		}
+	}
+	if first != last {
+		return 0, fmt.Errorf("%w: at byte %d", ErrNotAtomic, c.pos)
+	}
+	return first, nil
 }
 
 // overlay copies into dst, which is at dstAt on the disk, the part of src, at

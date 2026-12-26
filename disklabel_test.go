@@ -195,7 +195,6 @@ func TestGrow48Bits(t *testing.T) {
 	}
 }
 
-// The bounds alone lagging behind still needs a write.
 // A plan that changes nothing carries the label exactly as read, even when the
 // disk has grown past the sector count the label records.
 func TestUnchangedPlanKeepsTheSector(t *testing.T) {
@@ -209,6 +208,7 @@ func TestUnchangedPlanKeepsTheSector(t *testing.T) {
 	}
 }
 
+// The bounds alone lagging behind still needs a write.
 func TestGrowBoundsOnly(t *testing.T) {
 	m := newImage()
 	m.set(lastSlot, Partition{Offset: 3064, Size: newEnd - 3064, FSType: FSBSDFFS})
