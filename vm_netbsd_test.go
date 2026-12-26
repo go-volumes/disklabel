@@ -37,7 +37,14 @@ func writeLabel(t *testing.T, wholeC bool) {
 	t.Helper()
 	const total = oldSize / SectorSize
 	var proto strings.Builder
-	for _, line := range strings.Split(run(t, "disklabel", "vnd0"), "\n") {
+	// The disk has no label yet: disklabel prints the one the kernel made up and
+	// exits non-zero because that one has no boot or super block size. -R sets
+	// both.
+	made, err := exec.Command("disklabel", "vnd0").Output()
+	if len(made) == 0 {
+		t.Fatalf("disklabel vnd0: %v", err)
+	}
+	for _, line := range strings.Split(string(made), "\n") {
 		if !protoLine.MatchString(line) {
 			proto.WriteString(line + "\n")
 		}
