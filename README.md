@@ -52,7 +52,54 @@ the disk is open: after `Apply`, make it read the label again (the
 `disklabel -R` cannot do the same job: it ignores the `boundstart` and
 `boundend` lines and gives the disk a new DUID.
 
-## Support
+## FreeBSD and NetBSD labels
+
+```go
+// The caller names the variant, from what it knows or from the MBR type:
+v, ok := disklabel.VariantOf(mbrType) // 0xA5 FreeBSD, 0xA6 OpenBSD, 0xA9 NetBSD
+l, err := disklabel.ReadVariant(dev, v, area)
+g, err := disklabel.PlanGrowVariant(dev, v, area) // v is FreeBSD, NetBSD or NetBSDRawC
+err = g.Apply(dev)
+```
+
+The variant is **never guessed from the bytes**: FreeBSD and NetBSD labels are
+structurally identical, and reading their 32-bit `fsize` as OpenBSD's high bits
+of an offset or size would corrupt both. `Read` and `PlanGrow` remain OpenBSD's.
+`NetBSD` is for ports whose whole-disk partition is `d` (x86), `NetBSDRawC` for
+those where it is `c`. `VariantOf(0xA9)` gives `NetBSD`.
+
+FreeBSD offsets may be relative to the slice or absolute; as the kernel does,
+the offset of `c` is subtracted from all of them, and the returned offsets are
+absolute to the disk. NetBSD offsets are absolute.
+
+NetBSD's kernel looks for a label in the first three sectors of each 0xA9
+partition and of the disk. `PlanGrowVariant` reads the same places (pass the
+start of any further 0xA9 partition as `others`), refuses labels that disagree,
+and rewrites each copy. After an interrupted `Apply`, planning again finishes
+the job.
+
+**On a running system, do not use this to write.** FreeBSD's GEOM refuses raw
+writes to a mounted disk: call `gpart recover`, `gpart resize` and
+`gpart commit`. (`bsdlabel(8)` is documented as not available from FreeBSD 16.)
+On NetBSD the kernel's label is changed through `disklabel(8)` (`DIOCWDINFO`),
+and GPT disks through `gpt(8)` and `dkctl(8)`. The library is for offline
+images and for parsing.
+
+| Layout | Parsed | Grown | Proven on the real system |
+|---|---|---|---|
+| OpenBSD amd64/arm64, label in MBR 0xA6 | yes | yes | yes, OpenBSD 7.9 |
+| FreeBSD, label in MBR 0xA5 (legacy installs) | yes | yes | yes, FreeBSD 14.3 |
+| NetBSD x86, label in MBR 0xA9, `d` is the disk | yes | yes | yes, NetBSD 10.1 |
+| NetBSD ports where `c` is the disk (`NetBSDRawC`) | yes | yes | no |
+| NetBSD several 0xA9 partitions or label copies | yes | yes | no, unit tests only |
+| FreeBSD label inside a GPT partition | with its area | not tested | no |
+
+Every variant refuses a bad checksum, a slot count outside the system's
+limits, a FreeBSD partition below `c`, a NetBSD whole-disk partition not at 0,
+a partition outside its area, NetBSD copies that disagree, a last partition
+that is not FFS, and anything beyond 32 bits (about 2 TiB).
+
+## Support (OpenBSD)
 
 | | |
 |---|---|
@@ -78,8 +125,16 @@ Unit tests and a fuzz target run on every architecture in CI. On OpenBSD a
 [vnd(4)](https://man.openbsd.org/vnd.4) test (`-vnd`, root) checks the library
 against the real tools: it reads a label `disklabel -R` wrote, grows it, has
 `disklabel` read the result, runs `growfs` and `fsck`, and compares the content.
+On FreeBSD (`md(4)`, `gpart`, `bsdlabel`, `growfs`) and NetBSD (`vnd(4)`,
+`fdisk`, `disklabel`, `resize_ffs`) the same is done with `-vm`.
 
 ## Sources
+
+For FreeBSD and NetBSD: `sys/geom/part/g_part_bsd.c`, `sys/sys/disklabel.h` and
+`sbin/bsdlabel/bsdlabel.c` of FreeBSD; `sys/sys/disklabel.h` and
+`sys/kern/subr_disk_mbr.c` of NetBSD.
+
+For OpenBSD:
 
 `sys/sys/disklabel.h`, `sys/arch/amd64/include/disklabel.h`,
 `sys/kern/subr_disk.c` (`readdoslabel`, `checklabel`, `dkcksum`,
