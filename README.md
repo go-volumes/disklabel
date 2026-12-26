@@ -70,7 +70,9 @@ those where it is `c`. `VariantOf(0xA9)` gives `NetBSD`.
 
 FreeBSD offsets may be relative to the slice or absolute; as the kernel does,
 the offset of `c` is subtracted from all of them, and the returned offsets are
-absolute to the disk. NetBSD offsets are absolute.
+absolute to the disk. NetBSD offsets are absolute. On x86 the NetBSD kernel
+replaces `c` in memory with the MBR partition whatever the label says, so
+`disklabel(8)` can show a `c` that differs from the one read from the disk.
 
 NetBSD's kernel looks for a label in the first three sectors of each 0xA9
 partition and of the disk. `PlanGrowVariant` reads the same places (pass the
