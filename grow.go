@@ -41,12 +41,19 @@ func (g Growth) Changed() bool {
 // Apply writes the label sector, as one aligned write of [SectorSize] bytes.
 // Only the disk size, the end bound, the sizes of 'c' and of the grown
 // partition and the checksum differ from the sector [PlanGrow] read. It writes
-// nothing when the plan changes nothing, including for the zero Growth.
+// nothing when the plan changes nothing. A value that [PlanGrow] did not return
+// (the zero Growth, one built by hand, one decoded from a serialised form)
+// carries no label and is refused with [ErrUnplanned].
+//
+// A raw disk refuses to be opened for writing (EPERM) at securelevel 2.
 //
 // The caller is responsible for the label not having changed since the plan
 // was made, for syncing w, and for making the running kernel read it again
 // (DIOCRLDINFO, or "disklabel -c").
 func (g Growth) Apply(w io.WriterAt) error {
+	if binary.LittleEndian.Uint32(g.sector[offMagic:]) != magic {
+		return ErrUnplanned
+	}
 	if !g.Changed() {
 		return nil
 	}
@@ -73,6 +80,9 @@ func PlanGrow(r io.ReaderAt, a Area) (Growth, error) {
 	l, err := Read(r, a.Start)
 	if err != nil {
 		return Growth{}, err
+	}
+	if binary.LittleEndian.Uint32(l.sector[offFlags:])&flagExtracted != 0 {
+		return Growth{}, ErrExtracted
 	}
 	// The kernel takes the bounds from the label, not from the MBR: a start
 	// that differs means one of the two is not describing this area.

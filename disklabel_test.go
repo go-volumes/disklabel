@@ -271,6 +271,7 @@ func TestRefusals(t *testing.T) {
 			m.fix()
 		}, want: ErrMalformed},
 		{name: "overlap", edit: d(Partition{Offset: 3063, Size: 100, FSType: FSBSDFFS}), want: ErrOverlap},
+		{name: "extracted label", edit: u32(offFlags, flagExtracted), want: ErrExtracted},
 		{name: "another start", edit: u32(offBoundStart, start+1), want: ErrBounds},
 		{name: "bounds beyond area", area: Area{Start: start, Sectors: 100, DiskSectors: newDisk}, want: ErrShrink},
 		{name: "partition beyond disk",
@@ -314,10 +315,46 @@ func TestRefusals(t *testing.T) {
 			if g.Changed() {
 				t.Fatal("a refused plan has something to write")
 			}
-			if err := g.Apply(m); err != nil || !bytes.Equal(before, m.data) {
+			if err := g.Apply(m); !errors.Is(err, ErrUnplanned) || !bytes.Equal(before, m.data) {
 				t.Fatal("a refusal wrote", err)
 			}
 		})
+	}
+}
+
+// Writing the sector of a plan that has none would zero sector 0.
+func TestApplyUnplanned(t *testing.T) {
+	m := newImage()
+	before := bytes.Clone(m.data)
+	for _, g := range []Growth{{}, {OldSize: 10, NewSize: 20}} {
+		if err := g.Apply(m); !errors.Is(err, ErrUnplanned) || !errors.Is(err, ErrDisklabel) {
+			t.Fatal(err)
+		}
+	}
+	if m.writes != 0 || !bytes.Equal(before, m.data) {
+		t.Fatalf("%d writes", m.writes)
+	}
+}
+
+// An unused slot may keep a stale offset far up the disk: it is not the last
+// partition.
+func TestUnusedSlotIsNotLast(t *testing.T) {
+	m := newImage()
+	m.set(4, Partition{Offset: newDisk - 1, FSType: FSSwap})
+	m.fix()
+	g, err := PlanGrow(m, grown())
+	if err != nil || g.Index != lastSlot {
+		t.Fatalf("%+v, %v", g, err)
+	}
+}
+
+// With no MBR the label is at sector 1 and its area starts at 0.
+func TestNoMBRBoundStart(t *testing.T) {
+	m := &image{data: make([]byte, 4*SectorSize)}
+	copy(m.data[SectorSize:], newImage().label())
+	_, err := PlanGrow(m, Area{Sectors: newDisk, DiskSectors: newDisk})
+	if !errors.Is(err, ErrBounds) {
+		t.Fatal(err)
 	}
 }
 

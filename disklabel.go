@@ -55,11 +55,16 @@ const (
 	offBoundEndH   = 78
 	offBoundStart  = 80
 	offBoundEnd    = 84
+	offFlags       = 88
 	offSecPerUnitH = 112
 	offVersion     = 114
 	offMagic2      = 132
 	offChecksum    = 136
 	offNPartitions = 138
+
+	// flagExtracted is D_EXTRACT: the label holds only some of the slots of a
+	// larger one.
+	flagExtracted = 0x01
 )
 
 // Errors returned by [Read] and [PlanGrow]. Each wraps [ErrDisklabel].
@@ -87,6 +92,11 @@ var (
 	ErrNotFFS = fmt.Errorf("%w: last partition is not 4.2BSD", ErrDisklabel)
 	// ErrShrink means the new area would cut a partition or the bounds.
 	ErrShrink = fmt.Errorf("%w: nothing is ever shrunk", ErrDisklabel)
+	// ErrExtracted means a label extracted from a larger one (D_EXTRACT):
+	// partitions it does not list could lie after the last one it does.
+	ErrExtracted = fmt.Errorf("%w: extracted from a larger label", ErrDisklabel)
+	// ErrUnplanned means a [Growth] that [PlanGrow] did not return.
+	ErrUnplanned = fmt.Errorf("%w: growth was not planned", ErrDisklabel)
 )
 
 // Partition is one slot of a label. A slot with a zero Size is unused.

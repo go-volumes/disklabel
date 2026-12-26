@@ -29,6 +29,14 @@ byte of it changes but those fields and the checksum. The DUID is kept.
 
 A disk with no MBR keeps its label at sector 1: pass `Start: 0` and the disk
 size for both `Sectors` and `DiskSectors`. Nothing in the API reads an MBR.
+Such a label must have `boundstart` 0: any other value is refused with
+`ErrBounds`.
+
+`PlanGrow` trusts the `Area` it is given: an MBR partition that the label does
+not list is not seen, so validate the A6 entry first.
+
+`Apply` takes only a plan that `PlanGrow` returned (`ErrUnplanned` otherwise).
+At securelevel 2 the raw disk cannot be opened for writing (`EPERM`).
 
 Only the partition that ends last can grow. On a disk where swap follows `/`,
 `/` cannot.
@@ -61,7 +69,8 @@ the disk is open: after `Apply`, make it read the label again (the
 
 Every refusal is a typed error wrapping `ErrDisklabel`: `ErrNoLabel`,
 `ErrByteOrder`, `ErrMalformed`, `ErrSectorSize`, `ErrOverlap`, `ErrBounds`,
-`ErrBeyondDisk`, `ErrNoPartition`, `ErrNotFFS`, `ErrShrink`.
+`ErrBeyondDisk`, `ErrNoPartition`, `ErrNotFFS`, `ErrShrink`, `ErrExtracted`,
+`ErrUnplanned`.
 
 ## Tests
 
