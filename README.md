@@ -34,7 +34,8 @@ Only the partition that ends last can grow. On a disk where swap follows `/`,
 `/` cannot.
 
 The filesystem is grown separately, with `growfs(8)`, on an unmounted
-partition.
+partition. `growfs` leaves it marked unclean: run `fsck_ffs` (`-p` is enough)
+before mounting it again.
 
 **The running kernel keeps its own copy of the label** while any partition of
 the disk is open: after `Apply`, make it read the label again (the

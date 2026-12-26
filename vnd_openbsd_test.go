@@ -250,6 +250,9 @@ func TestVnd(t *testing.T) {
 		run(t, "fdisk", "vnd0")
 
 		run(t, "growfs", "-y", "/dev/rvnd0d")
+		// growfs(8) writes the primary superblock with fs_clean = 0, and the
+		// kernel will not mount it read-write until fsck(8) has marked it clean.
+		run(t, "fsck_ffs", "-f", "-p", "/dev/rvnd0d")
 		fsck(t, "/dev/rvnd0d")
 		run(t, "mount", "/dev/vnd0d", mnt)
 		got, err := os.ReadFile(filepath.Join(mnt, "file"))
