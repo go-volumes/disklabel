@@ -110,12 +110,13 @@ func vnd(t *testing.T, img string) *os.File {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { f.Close() })
 	return f
 }
 
-// label writes a partition table with disklabel(8): 'a', and 'd' of type
-// last up to the end of the OpenBSD area.
-func label(t *testing.T, last string, end uint64) {
+// label writes a partition table with disklabel(8): 'a' at the start of the
+// OpenBSD area, and 'd' of type last up to its end.
+func label(t *testing.T, last string, start, end uint64) {
 	t.Helper()
 	var proto strings.Builder
 	for _, line := range strings.Split(readTheirs(t, "vnd0").text, "\n") {
@@ -125,8 +126,8 @@ func label(t *testing.T, last string, end uint64) {
 		}
 		proto.WriteString(line + "\n")
 	}
-	fmt.Fprintf(&proto, "  a: %d 64 4.2BSD 2048 16384 1\n", aSize)
-	fmt.Fprintf(&proto, "  d: %d %d %s\n", end-64-aSize, 64+aSize, last)
+	fmt.Fprintf(&proto, "  a: %d %d 4.2BSD 2048 16384 1\n", aSize, start)
+	fmt.Fprintf(&proto, "  d: %d %d %s\n", end-start-aSize, start+aSize, last)
 	path := filepath.Join(t.TempDir(), "proto")
 	if err := os.WriteFile(path, []byte(proto.String()), 0o600); err != nil {
 		t.Fatal(err)
@@ -144,18 +145,18 @@ func disk(t *testing.T, dir, last string) (img string, dev *os.File) {
 	if err := os.Truncate(img, 256*mib); err != nil {
 		t.Fatal(err)
 	}
-	dev = vnd(t, img)
+	// Registered before the device is opened, so that it runs after the
+	// close that vnd registers: a detach under an open device fails.
 	t.Cleanup(func() {
 		for _, c := range [][]string{{"umount", "/dev/vnd0d"}, {"umount", "/dev/vnd0a"}, {"vnconfig", "-u", "vnd0"}} {
 			_ = exec.Command(c[0], c[1:]...).Run() // already undone on success
 		}
 	})
+	dev = vnd(t, img)
 	run(t, "fdisk", "-iy", "vnd0")
+	// Where fdisk(8) puts the area is its choice.
 	_, _, start, size := openBSDEntry(t, dev)
-	if start != 64 {
-		t.Fatalf("A6 starts at %d, the test expects 64", start)
-	}
-	label(t, last, start+size)
+	label(t, last, start, start+size)
 	return img, dev
 }
 
