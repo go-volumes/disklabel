@@ -98,7 +98,11 @@ func TestNetBSD(t *testing.T) {
 			run(t, "fdisk", "vnd0")
 			out := run(t, "disklabel", "vnd0")
 			after := readImage(t, img, NetBSD, a)
-			agree(t, after, out, 0)
+			// The kernel makes its 'c' the MBR partition whatever the label on
+			// disk says (kern/subr_disk_mbr.c); the library reports the disk.
+			kernel := after
+			kernel.Partitions[2].Offset, kernel.Partitions[2].Size = a.Start, a.Sectors
+			agree(t, kernel, out, 0)
 			cSize := a.Sectors
 			if wholeC {
 				cSize = a.DiskSectors
