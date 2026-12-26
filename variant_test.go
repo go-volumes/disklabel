@@ -312,11 +312,14 @@ func TestVariantRefusals(t *testing.T) {
 		read bool
 		want error
 	}{
-		"few slots":           {FreeBSD, freebsd(0), func(d *bsd) { d.n = 7 }, true, ErrMalformed},
-		"many slots":          {FreeBSD, freebsd(0), func(d *bsd) { d.n = 21 }, true, ErrMalformed},
-		"no raw slot":         {NetBSD, netbsd(), func(d *bsd) { d.n = 3; delete(d.parts, 3) }, true, ErrMalformed},
-		"17 netbsd slots":     {NetBSD, netbsd(), func(d *bsd) { d.n = 17 }, true, ErrMalformed},
-		"below c":             {FreeBSD, freebsd(sliceStart), set(0, ffs(8, 8)), true, ErrOutsideSlice},
+		"few slots":       {FreeBSD, freebsd(0), func(d *bsd) { d.n = 7 }, true, ErrMalformed},
+		"many slots":      {FreeBSD, freebsd(0), func(d *bsd) { d.n = 21 }, true, ErrMalformed},
+		"no raw slot":     {NetBSD, netbsd(), func(d *bsd) { d.n = 3; delete(d.parts, 3) }, true, ErrMalformed},
+		"17 netbsd slots": {NetBSD, netbsd(), func(d *bsd) { d.n = 17 }, true, ErrMalformed},
+		"below c":         {FreeBSD, freebsd(sliceStart), set(0, ffs(8, 8)), true, ErrOutsideSlice},
+		// Its offset relative to c wraps around, and its end with it, back
+		// inside the slice: only the comparison of the offsets sees it.
+		"straddles c's start": {FreeBSD, freebsd(sliceStart), set(0, ffs(sliceStart-8, 16)), true, ErrOutsideSlice},
 		"c unused":            {FreeBSD, freebsd(0), func(d *bsd) { delete(d.parts, 2) }, true, ErrMalformed},
 		"beyond the slice":    {FreeBSD, freebsd(0), set(3, ffs(1116, sliceNew)), true, ErrOutsideSlice},
 		"raw not at 0":        {NetBSD, netbsd(), set(3, Partition{Offset: 1, Size: diskOld - 1}), true, ErrMalformed},
